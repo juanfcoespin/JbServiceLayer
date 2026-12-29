@@ -1,34 +1,55 @@
 import type { RequestHandler } from "express";
+import { ApikeyBusiness } from "../modules/Configuracion/Apikey/Apikey.business";
 
-// API Key temporal del prototipo (configurable también por variable de entorno)
-const DEFAULT_API_KEY = "1999295F480CE1A208EC264A0C9CA82D6D1899485664EAA479360D6F2566A2D1";
+const apikeyBusiness = new ApikeyBusiness();
 
 // Rutas públicas que no requieren autenticación por API Key
 const PUBLIC_PATHS = ["/", "/openapi.json", "/metrics"];
 
-export const apiKeyMiddleware: RequestHandler = (req, res, next) => {
+export const apiKeyMiddleware: RequestHandler = async (req, res, next) => {
   // Permitir acceso a la documentación y endpoints públicos
   if (PUBLIC_PATHS.includes(req.path) || req.path.startsWith("/docs")) {
     return next();
   }
 
-  const apiKey = req.header("x-api-key");
-  const expectedApiKey = process.env.API_KEY ?? DEFAULT_API_KEY;
+  try {
+    const apiKey = req.header("x-api-key")?.trim();
 
-  if (!apiKey) {
-    res.status(401).json({
-      message: "❌ Acceso no autorizado: APIKey es requerido",
+    if (!apiKey) {
+      res.status(401).json({
+        message: "❌ Acceso no autorizado: APIKey es requerido",
+      });
+      return;
+    }
+
+    const apiKeyRecord = await apikeyBusiness.validateApikey(apiKey);
+
+    if (!apiKeyRecord) {
+      res.status(401).json({
+        message: "❌ Acceso denegado: APIKey inválida, revocada o expirada",
+      });
+      return;
+    }
+
+    res.locals.apiKey = apiKeyRecord;
+
+    const rawIp =
+      req.headers["x-forwarded-for"]?.toString().split(",")[0]?.trim() ||
+      req.ip ||
+      req.socket.remoteAddress ||
+      null;
+    const clientIp = rawIp ? rawIp.slice(0, 45) : null;
+
+    apikeyBusiness.registrarUso(apiKeyRecord.ID, clientIp).catch((err) => {
+      console.error("⚠️ Error registrando último uso de APIKey:", err);
     });
-    return;
-  }
 
-  if (apiKey.trim() !== expectedApiKey.trim()) {
-    res.status(401).json({
-      message: "❌ Acceso denegado: APIKey inválida",
+    console.info(`🔑 APIKey [${apiKeyRecord.NOMBRE} / ${apiKeyRecord.KEY_PREFIX}] validada para [${req.method}] ${req.originalUrl}`);
+    next();
+  } catch (error) {
+    console.error("❌ Error interno validando APIKey:", error);
+    res.status(500).json({
+      message: "❌ Error interno al validar la APIKey",
     });
-    return;
   }
-
-  console.info(`🔑 APIKey validada correctamente para [${req.method}] ${req.originalUrl}`);
-  next();
 };
